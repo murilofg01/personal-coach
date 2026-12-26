@@ -41,7 +41,10 @@ jobs:
       - run: pip install -q -r requirements-nuvem.txt && echo "GARMIN_PYTHON=$(which python)" >> "$GITHUB_ENV"
 
       - name: Abrir o estado guardado (criptografado)
-        run: openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -pass env:ESTADO_SENHA -in estado.enc | tar xzf - 2>/dev/null
+        run: |
+          export ESTADO_SENHA="$(printf %s "$ESTADO_SENHA" | tr -d '[:space:]')"   # ignora espaço ou quebra de linha colados junto
+          echo "Senha do cofre recebida com ${#ESTADO_SENHA} caracteres (o certo é 48)."
+          openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -pass env:ESTADO_SENHA -in estado.enc | tar xzf - 2>/dev/null
 
       - name: Mensagem diária
         if: github.event.schedule == '20 10 * * *' || inputs.tarefa == 'hoje'
@@ -60,6 +63,7 @@ jobs:
         if: always()
         run: |
           [ -f dados/tokens.json ] || exit 0
+          export ESTADO_SENHA="$(printf %s "$ESTADO_SENHA" | tr -d '[:space:]')"
           arquivos=".env dados/tokens.json dados/garmin_tokens $(ls dados/pos_treino.json dados/garmin_agendados.json dados/treinos.json 2>/dev/null | tr '\n' ' ')"
           novo=$(find $arquivos -type f -exec sha256sum {} + | sort -k2 | sha256sum | cut -c1-64)
           [ "$novo" = "$(cat estado.sha 2>/dev/null)" ] && exit 0
