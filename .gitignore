@@ -1,0 +1,7 @@
+.env
+dados/
+.venv/
+.ferramentas/
+__pycache__/
+*.log
+estado.tar.gz

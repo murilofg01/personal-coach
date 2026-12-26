@@ -1,0 +1,78 @@
+name: Whoop Coach
+
+# Roda na nuvem do GitHub, com o Mac desligado.
+# Horários em UTC (Brasília = UTC-3). O GitHub pode atrasar alguns minutos.
+# O repositório é público: nada dos dados de saúde é impresso no registro (saída vai para /dev/null);
+# os acessos ficam em estado.enc, criptografado com a senha guardada em ESTADO_SENHA.
+on:
+  schedule:
+    - cron: "20 10 * * *"        # 07:20 em Brasília: mensagem diária (+ treinos no calendário do Garmin)
+    - cron: "*/30 9-23 * * *"    # 06:00–20:30: aviso de treino concluído
+    - cron: "*/30 0-2 * * *"     # 21:00–23:30: aviso de treino concluído
+  workflow_dispatch:
+    inputs:
+      tarefa:
+        description: "hoje (mensagem diária) ou pos-treino"
+        default: pos-treino
+
+concurrency:
+  group: estado          # uma execução por vez: os acessos da Whoop e do Garmin mudam a cada renovação
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  rodar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: America/Sao_Paulo
+      WHOOP_CLIENT_ID: ${{ secrets.WHOOP_CLIENT_ID }}
+      WHOOP_CLIENT_SECRET: ${{ secrets.WHOOP_CLIENT_SECRET }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      GARMIN_EMAIL: ${{ secrets.GARMIN_EMAIL }}
+      GARMIN_SENHA: ${{ secrets.GARMIN_SENHA }}
+      ESTADO_SENHA: ${{ secrets.ESTADO_SENHA }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-nuvem.txt
+
+      - run: pip install -q -r requirements-nuvem.txt && echo "GARMIN_PYTHON=$(which python)" >> "$GITHUB_ENV"
+
+      - name: Abrir o estado guardado (criptografado)
+        run: openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -pass env:ESTADO_SENHA -in estado.enc | tar xzf - 2>/dev/null
+
+      - name: Mensagem diária
+        if: github.event.schedule == '20 10 * * *' || inputs.tarefa == 'hoje'
+        run: python -m whoop_coach hoje --enviar > /dev/null
+
+      - name: Aviso de treino concluído
+        if: github.event.schedule != '20 10 * * *' && inputs.tarefa != 'hoje'
+        run: python -m whoop_coach pos-treino > /dev/null
+
+      - name: Avisar no Telegram se a mensagem diária falhar
+        if: failure() && (github.event.schedule == '20 10 * * *' || inputs.tarefa == 'hoje')
+        run: |
+          python -c "from whoop_coach.envio import enviar_telegram; enviar_telegram('⚠️ Whoop Coach: não consegui gerar o resumo de hoje. Veja a aba Actions no GitHub.')"
+
+      - name: Guardar o estado (só se mudou)
+        if: always()
+        run: |
+          [ -f dados/tokens.json ] || exit 0
+          arquivos="dados/tokens.json dados/garmin_tokens $(ls dados/pos_treino.json dados/garmin_agendados.json dados/treinos.json 2>/dev/null | tr '\n' ' ')"
+          novo=$(find $arquivos -type f -exec sha256sum {} + | sort -k2 | sha256sum | cut -c1-64)
+          [ "$novo" = "$(cat estado.sha 2>/dev/null)" ] && exit 0
+          tar czf - $arquivos | openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -salt -pass env:ESTADO_SENHA -out estado.enc
+          echo "$novo" > estado.sha
+          git config user.name "whoop-coach"
+          git config user.email "whoop-coach@users.noreply.github.com"
+          git add estado.enc estado.sha
+          git commit -q -m "Atualiza estado"
+          git pull -q --rebase && git push -q

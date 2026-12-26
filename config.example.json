@@ -1,0 +1,28 @@
+{
+  "nome": "Murilo",
+  "fuso_horario": "America/Sao_Paulo",
+  "horario_acordar": "06:30",
+  "canais": [
+    "telegram"
+  ],
+  "plano_musculacao": {
+    "seg": "peito e tríceps",
+    "ter": "bíceps e costas",
+    "qua": "pernas e glúteos",
+    "qui": "ombros e core",
+    "sex": "costas e posterior"
+  },
+  "metas": [
+    {
+      "tipo": "prova",
+      "nome": "Meia Maratona do Rio (21 km)",
+      "distancia_km": 21.1,
+      "data": "2027-05-29",
+      "tempo_alvo": ""
+    }
+  ],
+  "ia": {
+    "ativada": false,
+    "estilo": "direto e motivador, como um treinador de corrida"
+  }
+}
