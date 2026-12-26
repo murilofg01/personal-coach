@@ -54,6 +54,11 @@ jobs:
         if: github.event.schedule != '20 10 * * *' && inputs.tarefa != 'hoje'
         run: python -m whoop_coach pos-treino > /dev/null
 
+      - name: Conferência (sem dados de saúde)
+        if: always()
+        run: |
+          python -c "import json,os; p='dados/garmin_agendados.json'; print('Calendário do Garmin preenchido até', max(json.load(open(p))) if os.path.exists(p) else '-')"
+
       - name: Avisar no Telegram se a mensagem diária falhar
         if: failure() && (github.event.schedule == '20 10 * * *' || inputs.tarefa == 'hoje')
         run: |
