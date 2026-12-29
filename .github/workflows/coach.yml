@@ -4,13 +4,13 @@ name: Whoop Coach
 # Horários em UTC (Brasília = UTC-3). O GitHub pode atrasar alguns minutos.
 # O repositório é público: nada dos dados de saúde é impresso no registro (saída vai para /dev/null);
 # as chaves (.env) e os acessos ficam em estado.enc, criptografado com a senha do segredo ESTADO_SENHA.
-# Quem dispara as rodadas a cada 5 min é um agendador externo (cron-job.org), porque o agendamento
-# do próprio GitHub costuma atrasar ou pular horários. O "schedule" abaixo fica só de reserva.
+# Rodadas a cada 5 min pelo agendamento do GitHub, em minutos "quebrados" (:03, :08, :13...):
+# nos horários cheios (:00, :30) o GitHub costuma atrasar ou pular execuções.
 # Cada rodada ("auto"): manda o resumo da manhã uma vez por dia (a partir das 07:30, quando a
 # recuperação da Whoop sai) e avisa no Telegram os treinos que acabaram de terminar.
 on:
   schedule:
-    - cron: "7,37 * * * *"       # reserva, caso o agendador externo pare
+    - cron: "3-58/5 * * * *"     # a cada 5 min, fora dos minutos de pico
   workflow_dispatch:
     inputs:
       tarefa:
