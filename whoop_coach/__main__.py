@@ -6,6 +6,7 @@
   python -m whoop_coach treino "bíceps e costas"            # anota o que treinou ontem
   python -m whoop_coach semana --enviar       # resumo semanal com tendências
   python -m whoop_coach hoje --demo           # testa com dados de exemplo
+  python -m whoop_coach auto                  # rodada da nuvem: resumo da manhã (1x por dia) + avisos de treino
 """
 from __future__ import annotations
 
@@ -185,6 +186,48 @@ def cmd_hoje(args, cfg: dict) -> None:
         sincronizar_treinos_garmin()
 
 
+def recuperacao_pronta(tz, hoje: date) -> bool:
+    """A Whoop já calculou a recuperação desta manhã (ou seja, a pessoa acordou e o sono foi processado)?"""
+    agora = datetime.now(tz)
+    recs = cliente()._collection("/v2/recovery", agora - timedelta(hours=20))
+    return any(r.get("score_state") == "SCORED" and
+               datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")).astimezone(tz).date() == hoje for r in recs)
+
+
+def cmd_auto(args, cfg: dict) -> None:
+    """Uma rodada da nuvem, a cada poucos minutos.
+    Resumo da manhã: uma vez por dia, a partir de horario_envio, assim que a recuperação da Whoop sai
+    (no máximo até horario_limite_resumo, aí vai com o que tiver). Depois, os avisos de treino concluído."""
+    from .envio import enviar_telegram
+    tz = ZoneInfo(cfg.get("fuso_horario", "America/Sao_Paulo"))
+    agora = datetime.now(tz)
+    hoje = agora.date()
+    ctrl_p = DADOS / "resumo.json"
+    ctrl = ler_json(ctrl_p)
+    erro = None
+    hora = agora.strftime("%H:%M")
+    if ctrl.get("ultimo") != hoje.isoformat() and cfg.get("horario_envio", "07:30") <= hora < "23:00":
+        try:
+            if hora >= cfg.get("horario_limite_resumo", "11:00") or recuperacao_pronta(tz, hoje):
+                a = argparse.Namespace(data=None, demo=False, sem_ia=False, enviar=True, peso=None)
+                cmd_hoje(a, cfg)
+                ctrl["ultimo"] = hoje.isoformat()
+                salvar_json(ctrl_p, ctrl)
+        except Exception as e:
+            erro = e
+            if ctrl.get("alerta") != hoje.isoformat():  # avisa só uma vez por dia; as próximas rodadas tentam de novo
+                ctrl["alerta"] = hoje.isoformat()
+                salvar_json(ctrl_p, ctrl)
+                try:
+                    enviar_telegram("⚠️ Whoop Coach: não consegui gerar o resumo de hoje ainda. "
+                                    "Vou tentar de novo nas próximas rodadas.")
+                except Exception:
+                    pass
+    cmd_pos_treino(argparse.Namespace(teste=False), cfg)
+    if erro:
+        raise erro
+
+
 def cmd_semana(args, cfg: dict) -> None:
     hoje = dia_de_hoje(args, cfg)
     dados, historico = carregar_dados(args, cfg, hoje, dias=15)
@@ -210,6 +253,7 @@ def main() -> None:
     sub.add_parser("login")
     sub.add_parser("strava-login")
     sub.add_parser("garmin-treinos")
+    sub.add_parser("auto")
     pt = sub.add_parser("pos-treino")
     pt.add_argument("--teste", action="store_true", help="mostra a mensagem do último treino, sem enviar")
     for nome in ("hoje", "semana"):
@@ -228,6 +272,8 @@ def main() -> None:
 
     if args.cmd == "login":
         cliente().login()
+    elif args.cmd == "auto":
+        cmd_auto(args, cfg)
     elif args.cmd == "pos-treino":
         cmd_pos_treino(args, cfg)
     elif args.cmd == "garmin-treinos":

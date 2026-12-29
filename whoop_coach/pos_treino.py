@@ -1,8 +1,9 @@
 """Aviso no Telegram logo depois de cada treino (corrida, futebol, musculação).
 
-Rodado a cada 15 min pelo agendador (rodar_pos_treino.py). Junta o que o Garmin gravou
-(distância, pace, voltas) com o que a Whoop mediu (strain, calorias, zonas de FC); se os dois
-registraram a mesma atividade, sai uma mensagem só.
+Rodado a cada poucos minutos. Se o treino foi gravado no Garmin, o aviso sai assim que ele
+aparece no Garmin Connect, sem esperar a Whoop (strain e zonas entram no resumo da manhã).
+Sem Garmin, sai assim que a Whoop termina de calcular a atividade. Cada treino gera um aviso só:
+o horário de cada treino avisado fica guardado, e outra gravação do mesmo horário é ignorada.
 """
 from __future__ import annotations
 
@@ -21,8 +22,7 @@ CORRIDA_WHOOP = {"running", "treadmill running", "track & field", "trail running
 MUSCULACAO_WHOOP = {"weightlifting", "powerlifting", "functional fitness", "strength trainer", "weightlifting msk",
                     "f45 training", "hiit", "crossfit"}
 FUTEBOL_WHOOP = {"soccer", "futsal"}
-ESPERA_WHOOP_MIN = 25    # corrida do Garmin espera a Whoop pontuar (para trazer strain e calorias)
-ESPERA_GARMIN_MIN = 40   # corrida só da Whoop espera o Garmin sincronizar
+ESPERA_GARMIN_MIN = 10   # corrida que só a Whoop viu espera um pouco o Garmin sincronizar (traz distância e pace)
 
 
 def _utc(s: str) -> datetime:
@@ -133,6 +133,8 @@ def montar(tipo: str, inicio: datetime, garmin: dict | None, whoop: dict | None,
             linhas += analise
         elif plano.get("corrida"):
             linhas.append("Registrado só pela Whoop (sem distância do relógio).")
+        if garmin and not whoop:
+            linhas.append("Strain e zonas de FC da Whoop entram no resumo de amanhã cedo.")
         z = _zonas(whoop)
         if z:
             linhas.append(z)
@@ -190,10 +192,13 @@ def rodar(cliente_whoop, raiz: Path, tz, enviar, agora: datetime | None = None) 
     estado = json.loads(estado_p.read_text())
     desde = _utc(estado["desde"])
     env = estado["enviados"]
+    janelas = estado.setdefault("janelas", [])  # [início, fim] de cada treino já avisado
 
-    hoje = agora.astimezone(tz).date()
+    local = agora.astimezone(tz)
+    hoje = local.date()
+    dias = ([hoje - timedelta(days=1)] if local.hour < 3 else []) + [hoje]  # de madrugada, confere o fim de ontem
     try:
-        garmin = _garmin(raiz, [hoje - timedelta(days=1), hoje])
+        garmin = _garmin(raiz, dias)
     except Exception as e:
         print(f"Aviso: {e}")
         garmin = []  # sem Garmin agora: tenta de novo na próxima rodada
@@ -222,22 +227,23 @@ def rodar(cliente_whoop, raiz: Path, tz, enviar, agora: datetime | None = None) 
     for e in sorted(eventos, key=lambda e: e["fim"]):
         if e["fim"] <= desde or not e["tipo"] or e["id"] in env or (e["outro"] and e["outro"] in env):
             continue
+        if any(_sobrepoe(e["ini"], e["fim"], _utc(a), _utc(b)) for a, b in janelas):
+            env[e["id"]] = agora.isoformat()  # mesmo treino, gravado pelo outro aparelho: já foi avisado
+            continue
         min_desde_fim = (agora - e["fim"]).total_seconds() / 60
-        if min_desde_fim < 5:
-            continue
-        if e["garmin"] and not e["whoop"] and min_desde_fim < ESPERA_WHOOP_MIN:
-            continue
         if e["tipo"] == "corrida" and not e["garmin"] and tem_garmin and min_desde_fim < ESPERA_GARMIN_MIN:
             continue
         texto = montar(e["tipo"], e["ini"], e["garmin"], e["whoop"], tz)
         enviar(texto)
         enviadas.append(texto)
         env[e["id"]] = agora.isoformat()
+        janelas.append([e["ini"].isoformat(), e["fim"].isoformat()])
         if e["outro"]:
             env[e["outro"]] = agora.isoformat()
         estado_p.write_text(json.dumps(estado, indent=2))
     # esquece ids com mais de 10 dias
     limite = (agora - timedelta(days=10)).isoformat()
     estado["enviados"] = {k: v for k, v in env.items() if v >= limite}
+    estado["janelas"] = [j for j in janelas if j[1] >= limite]
     estado_p.write_text(json.dumps(estado, indent=2))
     return enviadas

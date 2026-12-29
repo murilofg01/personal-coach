@@ -5,7 +5,6 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .corrida_real import secao_corrida_real
 from .plano import treino_do_dia
 
 DIAS = ["seg", "ter", "qua", "qui", "sex", "sab", "dom"]
@@ -127,6 +126,78 @@ def linha_estresse(s: dict, anteriores: list[dict]) -> str:
             f"{dif_fc:+.0f} bpm vs sua média de 7 dias; {dica}")
 
 
+DIAS_LONGOS = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+EMOJI = {"corrida": "🏃", "futebol": "⚽", "musculação": "🏋️"}
+
+
+def atividades_de_ontem(dados: dict, ontem: date, tz) -> list[dict]:
+    """Treinos de ontem, juntando Garmin (distância, pace) e Whoop (strain, calorias) do mesmo horário."""
+    from .pos_treino import _sobrepoe, _tipo_whoop, _utc
+    whoop = [w for w in treinos_do_dia(dados, ontem, tz) if _tipo_whoop(w)]
+    saida, usados = [], set()
+    for g in dados.get("strava") or []:
+        ini = _utc(g["start_gmt"]) if g.get("start_gmt") else None
+        dur = g.get("elapsed_time") or g.get("moving_time") or 0
+        par = next((w for w in whoop if ini and w["id"] not in usados
+                    and _sobrepoe(ini, ini + timedelta(seconds=dur), _utc(w["start"]), _utc(w["end"]))), None)
+        if par:
+            usados.add(par["id"])
+        s = (par or {}).get("score") or {}
+        saida.append({"tipo": "corrida", "ini": ini or datetime.min.replace(tzinfo=tz), "dur_s": dur,
+                      "mov_s": g.get("moving_time") or dur,
+                      "km": (g.get("distance") or 0) / 1000, "kcal": kcal(s.get("kilojoule")) or g.get("calories"),
+                      "strain": s.get("strain")})
+    for w in whoop:
+        if w["id"] in usados:
+            continue
+        s = w["score"]
+        saida.append({"tipo": _tipo_whoop(w), "ini": _utc(w["start"]),
+                      "dur_s": (_utc(w["end"]) - _utc(w["start"])).total_seconds(),
+                      "km": (s.get("distance_meter") or 0) / 1000, "kcal": kcal(s.get("kilojoule")),
+                      "strain": s.get("strain")})
+    return sorted(saida, key=lambda a: a["ini"])
+
+
+def secao_ontem(dados: dict, cfg: dict, hoje: date, tz) -> str:
+    ontem = hoje - timedelta(days=1)
+    linhas = [f"📊 Seu dia ontem ({DIAS_LONGOS[ontem.weekday()]}, {ontem:%d/%m}):"]
+    ciclos = sorted([c for c in scored(dados.get("cycles") or []) if c.get("end")
+                     and parse_dt(c["end"], tz).date() in (ontem, hoje)], key=lambda c: c["end"])
+    if ciclos:
+        sc = ciclos[-1]["score"]
+        st = sc.get("strain") or 0
+        faixa = ("leve" if st < 10 else "moderado" if st < 14 else "alto" if st < 18 else "muito alto")
+        linhas.append(f"   Esforço do dia (strain): {st:.1f} ({faixa}) · {kcal(sc.get('kilojoule')):.0f} kcal gastas no total.")
+
+    feitos = atividades_de_ontem(dados, ontem, tz)
+    if feitos:
+        linhas.append("   Treinos:")
+        for a in feitos:
+            det = f"{hm(a['dur_s'] * 1000)}"
+            if a["tipo"] == "corrida" and a["km"]:
+                pace = a.get("mov_s", a["dur_s"]) / 60 / a["km"]
+                det = f"{a['km']:.1f} km em {det} (pace {_pace(pace)})"
+            extras = [f"{a['kcal']:.0f} kcal" if a.get("kcal") else "", f"strain {a['strain']:.1f}" if a.get("strain") else ""]
+            linhas.append(f"   • {EMOJI.get(a['tipo'], '✅')} {a['tipo'].capitalize()}: " + ", ".join([det] + [e for e in extras if e]) + ".")
+    else:
+        linhas.append("   Nenhum treino registrado: dia de descanso, que também faz parte do treino.")
+
+    plano = rotina_do_dia(cfg, ontem)
+    tipos = {a["tipo"] for a in feitos}
+    itens = [(k, rotulo) for k, rotulo in (("corrida", "corrida"), ("academia", "academia"), ("futebol", "futebol"))
+             if plano.get(k)]
+    if itens:
+        feito = {"corrida": "corrida" in tipos, "academia": "musculação" in tipos, "futebol": "futebol" in tipos}
+        marcas = " · ".join(f"{'✅' if feito[k] else '❌'} {rotulo}" for k, rotulo in itens)
+        faltou = [rotulo for k, rotulo in itens if not feito[k]]
+        linhas.append(f"   Plano de ontem: {marcas}."
+                      + (" Tudo cumprido 👏" if not faltou else
+                         " Se você fez e não aparece, a Whoop não registrou essa atividade." if "academia" in faltou and len(faltou) == 1 else ""))
+    elif feitos:
+        linhas.append("   Era dia de descanso no plano: cuide para não roubar energia do próximo treino.")
+    return "\n".join(linhas)
+
+
 def secao_sono(dados: dict, cfg: dict, tz) -> str:
     sonos = sorted([s for s in scored(dados["sleeps"]) if not s.get("nap")],
                    key=lambda s: s["end"], reverse=True)
@@ -141,7 +212,7 @@ def secao_sono(dados: dict, cfg: dict, tz) -> str:
                   + need["need_from_recent_strain_milli"] + need.get("need_from_recent_nap_milli", 0))
     falta = necessario - dormido
 
-    linhas = [f"😴 Seu corpo descansou por {hm(dormido)} (de {hm(st['total_in_bed_time_milli'])} na cama)."]
+    linhas = [f"😴 Esta noite seu corpo descansou por {hm(dormido)} (de {hm(st['total_in_bed_time_milli'])} na cama)."]
     if falta > 5 * 60000:
         linhas.append(f"   Para estar 100% recuperado você precisava de {hm(necessario)} — faltaram {hm(falta)} de sono.")
     else:
@@ -397,13 +468,11 @@ def montar_mensagem(dados: dict, cfg: dict, historico_peso: dict, hoje: date, te
     # Prova e tendência dos últimos 7 dias só no dia do resumo semanal (padrão: domingo).
     resumo_semanal = DIAS[hoje.weekday()] == cfg.get("dia_resumo_semanal", "dom")
     partes = [
-        f"Bom dia{', ' + nome if nome else ''}! ☀️ Seu resumo Whoop de {hoje:%d/%m/%Y}:",
-        rec_txt,
+        f"Bom dia{', ' + nome if nome else ''}! ☀️ Seu resumo de ontem e o plano de hoje, {DIAS_LONGOS[hoje.weekday()]} {hoje:%d/%m}:",
+        secao_ontem(dados, cfg, hoje, tz),
         secao_sono(dados, cfg, tz),
+        rec_txt,
         secao_peso(dados, historico_peso, hoje, tz) if cfg.get("mostrar_peso", True) else "",
-        secao_treinos(dados, cfg, hoje, tz),
-        secao_corrida_real(dados["strava"], rotina_do_dia(cfg, hoje - timedelta(days=1)), hoje - timedelta(days=1))
-        if "strava" in dados else "",
         secao_treino_hoje(cfg, hoje, rec),
         secao_metas(dados, cfg, hoje, tz) if resumo_semanal else "",
         tendencia if resumo_semanal else "",

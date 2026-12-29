@@ -107,6 +107,7 @@ def corridas(dia: str) -> list:
             pass
         saida.append({
             "name": a.get("activityName"), "sport_type": tipo, "start_date_local": a.get("startTimeLocal"),
+            "start_gmt": a.get("startTimeGMT"), "calories": a.get("calories"),
             "distance": a.get("distance"), "moving_time": a.get("movingDuration") or a.get("duration"),
             "elapsed_time": a.get("elapsedDuration") or a.get("duration"),
             "average_speed": a.get("averageMovingSpeed") or a.get("averageSpeed"), "max_speed": a.get("maxSpeed"),

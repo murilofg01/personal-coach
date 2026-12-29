@@ -4,16 +4,18 @@ name: Whoop Coach
 # Horários em UTC (Brasília = UTC-3). O GitHub pode atrasar alguns minutos.
 # O repositório é público: nada dos dados de saúde é impresso no registro (saída vai para /dev/null);
 # as chaves (.env) e os acessos ficam em estado.enc, criptografado com a senha do segredo ESTADO_SENHA.
+# Quem dispara as rodadas a cada 5 min é um agendador externo (cron-job.org), porque o agendamento
+# do próprio GitHub costuma atrasar ou pular horários. O "schedule" abaixo fica só de reserva.
+# Cada rodada ("auto"): manda o resumo da manhã uma vez por dia (a partir das 07:30, quando a
+# recuperação da Whoop sai) e avisa no Telegram os treinos que acabaram de terminar.
 on:
   schedule:
-    - cron: "20 10 * * *"        # 07:20 em Brasília: mensagem diária (+ treinos no calendário do Garmin)
-    - cron: "*/30 9-23 * * *"    # 06:00–20:30: aviso de treino concluído
-    - cron: "*/30 0-2 * * *"     # 21:00–23:30: aviso de treino concluído
+    - cron: "7,37 * * * *"       # reserva, caso o agendador externo pare
   workflow_dispatch:
     inputs:
       tarefa:
-        description: "hoje (mensagem diária) ou pos-treino"
-        default: pos-treino
+        description: "auto (padrão), hoje (força o resumo agora) ou pos-treino"
+        default: auto
 
 concurrency:
   group: estado          # uma execução por vez: os acessos da Whoop e do Garmin mudam a cada renovação
@@ -25,7 +27,7 @@ permissions:
 jobs:
   rodar:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     env:
       TZ: America/Sao_Paulo
       ESTADO_SENHA: ${{ secrets.ESTADO_SENHA }}   # único segredo: as chaves ficam no .env dentro de estado.enc
@@ -46,30 +48,27 @@ jobs:
           echo "Senha do cofre recebida com ${#ESTADO_SENHA} caracteres (o certo é 48)."
           openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -pass env:ESTADO_SENHA -in estado.enc | tar xzf - 2>/dev/null
 
-      - name: Mensagem diária
-        if: github.event.schedule == '20 10 * * *' || inputs.tarefa == 'hoje'
-        run: python -m whoop_coach hoje --enviar > /dev/null
-
-      - name: Aviso de treino concluído
-        if: github.event.schedule != '20 10 * * *' && inputs.tarefa != 'hoje'
-        run: python -m whoop_coach pos-treino > /dev/null
+      - name: Rodada (resumo da manhã + avisos de treino)
+        env:
+          TAREFA: ${{ inputs.tarefa || 'auto' }}
+        run: |
+          case "$TAREFA" in
+            hoje) python -m whoop_coach hoje --enviar > /dev/null ;;
+            pos-treino) python -m whoop_coach pos-treino > /dev/null ;;
+            *) python -m whoop_coach auto > /dev/null ;;
+          esac
 
       - name: Conferência (sem dados de saúde)
         if: always()
         run: |
           python -c "import json,os; p='dados/garmin_agendados.json'; print('Calendário do Garmin preenchido até', max(json.load(open(p))) if os.path.exists(p) else '-')"
 
-      - name: Avisar no Telegram se a mensagem diária falhar
-        if: failure() && (github.event.schedule == '20 10 * * *' || inputs.tarefa == 'hoje')
-        run: |
-          python -c "from whoop_coach.envio import enviar_telegram; enviar_telegram('⚠️ Whoop Coach: não consegui gerar o resumo de hoje. Veja a aba Actions no GitHub.')"
-
       - name: Guardar o estado (só se mudou)
         if: always()
         run: |
           [ -f dados/tokens.json ] || exit 0
           export ESTADO_SENHA="$(printf %s "$ESTADO_SENHA" | tr -d '[:space:]')"
-          arquivos=".env dados/tokens.json dados/garmin_tokens $(ls dados/pos_treino.json dados/garmin_agendados.json dados/treinos.json 2>/dev/null | tr '\n' ' ')"
+          arquivos=".env dados/tokens.json dados/garmin_tokens $(ls dados/pos_treino.json dados/resumo.json dados/garmin_agendados.json dados/treinos.json 2>/dev/null | tr '\n' ' ')"
           novo=$(find $arquivos -type f -exec sha256sum {} + | sort -k2 | sha256sum | cut -c1-64)
           [ "$novo" = "$(cat estado.sha 2>/dev/null)" ] && exit 0
           tar czf - $arquivos | openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -salt -pass env:ESTADO_SENHA -out estado.enc
